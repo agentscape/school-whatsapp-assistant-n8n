@@ -1,0 +1,109 @@
+{
+  "id": "schule-001",
+  "slug": "musterschule-berlin",
+  "name": "Musterschule Berlin",
+  "description": "Beispielkonfiguration für eine Schule innerhalb der Multi-Tenant-Plattform.",
+
+  "contact": {
+    "email": "sekretariat@musterschule.de",
+    "phone": "+49 30 12345678",
+    "website": "https://www.musterschule.de"
+  },
+
+  "address": {
+    "street": "Musterstraße 1",
+    "postalCode": "10115",
+    "city": "Berlin",
+    "country": "DE"
+  },
+
+  "whatsapp": {
+    "enabled": true,
+    "phoneNumber": "+491234567890",
+    "phoneNumberId": "123456789012345",
+    "businessAccountId": "987654321098765",
+    "verifyToken": "${META_VERIFY_TOKEN}"
+  },
+
+  "ai": {
+    "provider": "openai",
+    "model": "gpt-4o-mini",
+    "embeddingModel": "text-embedding-3-small",
+    "temperature": 0.2,
+    "maxTokens": 1000,
+    "confidenceThreshold": 0.7,
+    "fallbackToHuman": true
+  },
+
+  "languages": {
+    "default": "de",
+    "supported": [
+      "de",
+      "en",
+      "ar",
+      "uk"
+    ],
+    "autoDetection": true
+  },
+
+  "rag": {
+    "enabled": true,
+    "topK": 6,
+    "chunkSize": 1200,
+    "chunkOverlap": 200,
+    "vectorStore": "pgvector",
+    "semanticSearch": true,
+    "reranking": false
+  },
+
+  "knowledgeBase": {
+    "faqCollection": "school_faqs",
+    "documentCollection": "school_documents",
+    "allowAdminApproval": true,
+    "allowDocumentUpload": true,
+    "allowedFileTypes": [
+      "pdf",
+      "docx",
+      "txt"
+    ]
+  },
+
+  "notifications": {
+    "supportEmail": "support@musterschule.de",
+    "notifyUnknownQuestions": true,
+    "notifyDocumentUploads": false
+  },
+
+  "retention": {
+    "conversationRetentionDays": 180,
+    "unknownQuestionRetentionDays": 365,
+    "auditLogRetentionDays": 730,
+    "anonymizeConversations": true
+  },
+
+  "security": {
+    "tenantIsolation": true,
+    "encryptSensitiveData": true,
+    "auditLogging": true,
+    "allowExternalLLM": true,
+    "allowLocalLLM": true
+  },
+
+  "features": {
+    "faqAssistant": true,
+    "documentSearch": true,
+    "humanEscalation": true,
+    "learningWorkflow": true,
+    "voiceMessages": false,
+    "appointmentBooking": false,
+    "crmIntegration": false,
+    "schoolPortalIntegration": false,
+    "analyticsDashboard": false
+  },
+
+  "branding": {
+    "assistantName": "SchulAssistent",
+    "welcomeMessage": "Willkommen bei der Musterschule Berlin. Wie kann ich Ihnen helfen?",
+    "outOfOfficeMessage": "Vielen Dank für Ihre Nachricht. Außerhalb unserer Geschäftszeiten kann die Bearbeitung etwas länger dauern."
+  }
+}

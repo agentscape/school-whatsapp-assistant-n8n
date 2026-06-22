@@ -1,0 +1,289 @@
+{
+  "name": "04 - Document Ingestion & Embedding",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "school-assistant/documents/ingest",
+        "responseMode": "lastNode"
+      },
+      "id": "f9af4e9b-3bb1-4090-99f6-4137b3b5e525",
+      "name": "Document Upload Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -1100,
+        0
+      ],
+      "notes": "Called by the admin UI after a document upload."
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst body = $json.body ?? $json;\n\nreturn [{\n  json: {\n    school_id: body.school_id,\n    document_id: body.document_id,\n    document_name: body.document_name,\n    document_type: body.document_type ?? 'pdf',\n    document_url: body.document_url,\n    source: body.source ?? 'Admin Upload',\n    language: body.language ?? 'de'\n  }\n}];\n"
+      },
+      "id": "b4a8ee92-a63b-40f9-9e27-f4ece47282be",
+      "name": "Normalize Upload Payload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -860,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{$json.document_url}}"
+      },
+      "id": "da44c8a5-cdb5-465b-87c0-c51db49d22a5",
+      "name": "Download Document",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -620,
+        0
+      ],
+      "notes": "Document may come from S3, SeaweedFS, Azure Blob, etc."
+    },
+    {
+      "parameters": {
+        "jsCode": "\n// Placeholder implementation.\n// In production use Marker, PyMuPDF, Apache Tika, OCR etc.\n\nconst text =\n  $binary?.data?.data ??\n  $json.text ??\n  'Document extraction placeholder';\n\nreturn [{\n  json: {\n    ...$node[\"Normalize Upload Payload\"].json,\n    extracted_text: String(text)\n  }\n}];\n"
+      },
+      "id": "57360650-3ffd-4826-b0bf-be1884e7ba3d",
+      "name": "Extract Text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -380,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst text = $json.extracted_text;\nconst chunkSize = 1200;\nconst overlap = 200;\n\nconst chunks = [];\n\nfor (let i = 0; i < text.length; i += (chunkSize - overlap)) {\n  chunks.push({\n    school_id: $json.school_id,\n    document_id: $json.document_id,\n    document_name: $json.document_name,\n    source: $json.source,\n    language: $json.language,\n    content: text.substring(i, i + chunkSize)\n  });\n}\n\nreturn chunks.map(c => ({ json: c }));\n"
+      },
+      "id": "66e5e097-177c-434d-90e1-f956ce701350",
+      "name": "Chunk Document",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -120,
+        0
+      ],
+      "notes": "Can later be replaced by semantic or structure-aware chunking."
+    },
+    {
+      "parameters": {
+        "batchSize": 1
+      },
+      "id": "3b716f30-7006-412c-beaa-e00ca0e8ffb9",
+      "name": "Process Chunks",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        120,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "model": "text-embedding-3-small",
+        "input": "={{$json.content}}"
+      },
+      "id": "4a278d21-b602-415d-ac6d-d45633018e30",
+      "name": "Create Embedding",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        360,
+        0
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "OPENAI_CREDENTIAL_ID",
+          "name": "OpenAI API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "\nINSERT INTO knowledge_chunks\n(\n  school_id,\n  document_id,\n  content,\n  source,\n  metadata,\n  embedding,\n  created_at,\n  updated_at\n)\nVALUES\n(\n  $1,\n  $2,\n  $3,\n  $4,\n  jsonb_build_object(\n    'document_name', $5::text,\n    'language', $6::text,\n    'origin', 'document_upload'\n  ),\n  $7::vector,\n  NOW(),\n  NOW()\n);\n",
+        "additionalFields": {
+          "queryParams": "={{[$node['Process Chunks'].json.school_id, $node['Process Chunks'].json.document_id, $node['Process Chunks'].json.content, $node['Process Chunks'].json.source, $node['Process Chunks'].json.document_name, $node['Process Chunks'].json.language, $json.data?.[0]?.embedding ?? $json.embedding]}}"
+        }
+      },
+      "id": "eed4da87-3de5-4f1d-82d0-1867c2bf8442",
+      "name": "Store Chunk",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        620,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "POSTGRES_CREDENTIAL_ID",
+          "name": "Postgres - School Assistant"
+        }
+      },
+      "notes": "Requires pgvector extension."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "\nUPDATE documents\nSET status = 'INDEXED',\n    indexed_at = NOW()\nWHERE id = $1\n  AND school_id = $2;\n",
+        "additionalFields": {
+          "queryParams": "={{[$node['Process Chunks'].json.document_id, $node['Process Chunks'].json.school_id]}}"
+        }
+      },
+      "id": "2285335a-9994-4beb-9cba-784a1c4212c1",
+      "name": "Mark Document Indexed",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        860,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "POSTGRES_CREDENTIAL_ID",
+          "name": "Postgres - School Assistant"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: true, indexed: true } }}"
+      },
+      "id": "681ff056-e653-4c5d-b77e-96d465d06795",
+      "name": "Indexing Complete",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1100,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Document Upload Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize Upload Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Upload Payload": {
+      "main": [
+        [
+          {
+            "node": "Download Document",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download Document": {
+      "main": [
+        [
+          {
+            "node": "Extract Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Text": {
+      "main": [
+        [
+          {
+            "node": "Chunk Document",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chunk Document": {
+      "main": [
+        [
+          {
+            "node": "Process Chunks",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process Chunks": {
+      "main": [
+        [
+          {
+            "node": "Create Embedding",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Embedding": {
+      "main": [
+        [
+          {
+            "node": "Store Chunk",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Chunk": {
+      "main": [
+        [
+          {
+            "node": "Mark Document Indexed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Document Indexed": {
+      "main": [
+        [
+          {
+            "node": "Indexing Complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": [
+    {
+      "name": "school-assistant"
+    },
+    {
+      "name": "rag"
+    },
+    {
+      "name": "document-ingestion"
+    },
+    {
+      "name": "embeddings"
+    }
+  ],
+  "versionId": "439fd41f-a201-44d6-89c7-a2ec1dfd2557"
+}

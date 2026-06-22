@@ -1,0 +1,439 @@
+{
+  "name": "01 - WhatsApp RAG Answering",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "whatsapp/school-assistant",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "b7b73f90-6c6a-4f6a-a1ed-7b96f07c1f01",
+      "name": "WhatsApp Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -920,
+        0
+      ],
+      "webhookId": "whatsapp-school-assistant"
+    },
+    {
+      "parameters": {
+        "jsCode": "const body = $json.body ?? $json;\n\nconst entry = body.entry?.[0];\nconst change = entry?.changes?.[0];\nconst value = change?.value ?? body;\n\nconst message = value.messages?.[0] ?? {};\nconst contact = value.contacts?.[0] ?? {};\n\nconst text =\n  message.text?.body ??\n  message.button?.text ??\n  message.interactive?.button_reply?.title ??\n  message.interactive?.list_reply?.title ??\n  \"\";\n\nconst from = message.from ?? body.from ?? \"\";\nconst phoneNumberId = value.metadata?.phone_number_id ?? body.phone_number_id ?? \"\";\n\nreturn [{\n  json: {\n    raw: body,\n    message_id: message.id ?? null,\n    from,\n    phone_number_id: phoneNumberId,\n    profile_name: contact.profile?.name ?? null,\n    text,\n    timestamp: message.timestamp ?? null,\n    meta_verify_token: $env.META_VERIFY_TOKEN,\n    default_school_slug: $env.DEFAULT_SCHOOL_SLUG ?? \"demo-school\"\n  }\n}];"
+      },
+      "id": "f3d4f94c-7c32-4615-8eb8-a1c914a9f0c3",
+      "name": "Normalize WhatsApp Message",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -700,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{$json.text}}",
+              "operation": "isNotEmpty"
+            }
+          ]
+        }
+      },
+      "id": "8a60b014-6d97-4ce7-a958-bf7e53e8d08c",
+      "name": "Has Text?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        -500,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, slug, name, default_language, whatsapp_phone_number_id\nFROM schools\nWHERE whatsapp_phone_number_id = COALESCE(NULLIF($1, ''), whatsapp_phone_number_id)\n   OR slug = $2\nLIMIT 1;",
+        "additionalFields": {
+          "queryParams": "={{[$json.phone_number_id, $json.default_school_slug]}}"
+        }
+      },
+      "id": "d9cbf2af-ae05-406f-b686-497a87491862",
+      "name": "Load School Tenant",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -280,
+        -120
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "POSTGRES_CREDENTIAL_ID",
+          "name": "Postgres - School Assistant"
+        }
+      },
+      "notes": "Replace credential placeholder after importing."
+    },
+    {
+      "parameters": {
+        "model": "gpt-4o-mini",
+        "options": {
+          "temperature": 0
+        },
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "Detect the language of the user message. Return only a BCP-47 language code, e.g. de, en, ar, uk."
+            },
+            {
+              "role": "user",
+              "content": "={{$node[\"Normalize WhatsApp Message\"].json.text}}"
+            }
+          ]
+        }
+      },
+      "id": "0ef70d53-91d5-4f42-9320-603fc241ae6e",
+      "name": "Detect Language",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        -60,
+        -260
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "OPENAI_CREDENTIAL_ID",
+          "name": "OpenAI API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "model": "text-embedding-3-small",
+        "input": "={{$node[\"Normalize WhatsApp Message\"].json.text}}"
+      },
+      "id": "775c6efd-8db3-4479-a944-16a6e358df33",
+      "name": "Create Query Embedding",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        -60,
+        0
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "OPENAI_CREDENTIAL_ID",
+          "name": "OpenAI API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT content, source, metadata, 1 - (embedding <=> $1::vector) AS similarity\nFROM knowledge_chunks\nWHERE school_id = $2\nORDER BY embedding <=> $1::vector\nLIMIT 6;",
+        "additionalFields": {
+          "queryParams": "={{[$node[\"Create Query Embedding\"].json.data?.[0]?.embedding ?? $node[\"Create Query Embedding\"].json.embedding, $node[\"Load School Tenant\"].json.id]}}"
+        }
+      },
+      "id": "aaad2100-610e-4990-a95a-cc9ba624fdf2",
+      "name": "Retrieve School Knowledge",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        180,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "POSTGRES_CREDENTIAL_ID",
+          "name": "Postgres - School Assistant"
+        }
+      },
+      "notes": "Requires pgvector and a knowledge_chunks table with school_id isolation."
+    },
+    {
+      "parameters": {
+        "jsCode": "const question = $node[\"Normalize WhatsApp Message\"].json.text;\nconst school = $node[\"Load School Tenant\"].json;\nconst lang = $node[\"Detect Language\"].json.text ?? $node[\"Detect Language\"].json.message?.content ?? school.default_language ?? \"de\";\n\nconst chunks = $items(\"Retrieve School Knowledge\").map((item, index) => {\n  const j = item.json;\n  return `[${index + 1}] Quelle: ${j.source ?? \"Wissensbasis\"}\\n${j.content}`;\n}).join(\"\\n\\n---\\n\\n\");\n\nreturn [{\n  json: {\n    question,\n    language: String(lang).trim(),\n    school_id: school.id,\n    school_name: school.name,\n    from: $node[\"Normalize WhatsApp Message\"].json.from,\n    phone_number_id: $node[\"Normalize WhatsApp Message\"].json.phone_number_id,\n    context: chunks || \"Keine passenden Inhalte gefunden.\",\n    min_similarity: Math.max(...$items(\"Retrieve School Knowledge\").map(i => Number(i.json.similarity ?? 0)), 0)\n  }\n}];"
+      },
+      "id": "fd5b8e48-4d9f-4c83-ad0d-bd56406944ed",
+      "name": "Build RAG Prompt Data",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        420,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "model": "gpt-4o-mini",
+        "options": {
+          "temperature": 0.2
+        },
+        "messages": {
+          "values": [
+            {
+              "role": "system",
+              "content": "You are a helpful WhatsApp assistant for {{$json.school_name}}. Answer only using the provided context. Keep the response concise and suitable for WhatsApp. Respond in language {{$json.language}}. If the context is insufficient, say that you are not fully sure and that the request will be forwarded to the school team. Do not invent facts."
+            },
+            {
+              "role": "user",
+              "content": "Question:\\n{{$json.question}}\\n\\nContext:\\n{{$json.context}}"
+            }
+          ]
+        }
+      },
+      "id": "f3af6f4d-6987-4a2f-a988-3dc5b2aa5d10",
+      "name": "Generate RAG Answer",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        660,
+        0
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "OPENAI_CREDENTIAL_ID",
+          "name": "OpenAI API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.facebook.com/v20.0/{{$node[\"Build RAG Prompt Data\"].json.phone_number_id}}/messages",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.META_WHATSAPP_TOKEN}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"messaging_product\": \"whatsapp\",\n  \"to\": \"{{$node['Build RAG Prompt Data'].json.from}}\",\n  \"type\": \"text\",\n  \"text\": {\n    \"preview_url\": false,\n    \"body\": \"{{$json.text ?? $json.message?.content ?? $json.choices?.[0]?.message?.content}}\"\n  }\n}"
+      },
+      "id": "d2240ab0-5daa-4b0f-bd47-240bf85d0e24",
+      "name": "Send WhatsApp Answer",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        900,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO conversations (school_id, channel, user_identifier, user_message, assistant_answer, language, confidence, created_at)\nVALUES ($1, 'whatsapp', $2, $3, $4, $5, $6, NOW());",
+        "additionalFields": {
+          "queryParams": "={{[$node[\"Build RAG Prompt Data\"].json.school_id, $node[\"Build RAG Prompt Data\"].json.from, $node[\"Build RAG Prompt Data\"].json.question, $node[\"Generate RAG Answer\"].json.text ?? $node[\"Generate RAG Answer\"].json.message?.content ?? $node[\"Generate RAG Answer\"].json.choices?.[0]?.message?.content, $node[\"Build RAG Prompt Data\"].json.language, $node[\"Build RAG Prompt Data\"].json.min_similarity]}}"
+        }
+      },
+      "id": "a0f3653e-7f61-402e-9296-b044430781b5",
+      "name": "Log Conversation",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1140,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "POSTGRES_CREDENTIAL_ID",
+          "name": "Postgres - School Assistant"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: true } }}"
+      },
+      "id": "be5e2ffd-5d29-4d45-8b07-908df6eb7bd7",
+      "name": "Webhook Response OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1360,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: true, ignored: 'no text message' } }}"
+      },
+      "id": "b4daa8e6-c25a-4a94-b125-e8d944d36a4c",
+      "name": "Webhook Response Ignored",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -280,
+        160
+      ]
+    }
+  ],
+  "connections": {
+    "WhatsApp Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize WhatsApp Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize WhatsApp Message": {
+      "main": [
+        [
+          {
+            "node": "Has Text?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Text?": {
+      "main": [
+        [
+          {
+            "node": "Load School Tenant",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Webhook Response Ignored",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load School Tenant": {
+      "main": [
+        [
+          {
+            "node": "Detect Language",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Create Query Embedding",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Detect Language": {
+      "main": [
+        [
+          {
+            "node": "Build RAG Prompt Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Query Embedding": {
+      "main": [
+        [
+          {
+            "node": "Retrieve School Knowledge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Retrieve School Knowledge": {
+      "main": [
+        [
+          {
+            "node": "Build RAG Prompt Data",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build RAG Prompt Data": {
+      "main": [
+        [
+          {
+            "node": "Generate RAG Answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate RAG Answer": {
+      "main": [
+        [
+          {
+            "node": "Send WhatsApp Answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send WhatsApp Answer": {
+      "main": [
+        [
+          {
+            "node": "Log Conversation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Conversation": {
+      "main": [
+        [
+          {
+            "node": "Webhook Response OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "school-assistant"
+    },
+    {
+      "name": "whatsapp"
+    },
+    {
+      "name": "rag"
+    }
+  ],
+  "triggerCount": 1,
+  "updatedAt": "2026-06-22T00:00:00.000Z",
+  "versionId": "4d06eedf-9ace-4989-9903-b1174333f664"
+}

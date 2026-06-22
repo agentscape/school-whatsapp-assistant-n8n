@@ -1,0 +1,348 @@
+{
+  "name": "03 - Admin Knowledge Approval",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "school-assistant/admin/knowledge-approval",
+        "responseMode": "lastNode"
+      },
+      "id": "9cd8197b-5abf-4d3c-8b33-1566208e109f",
+      "name": "Admin Approval Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -980,
+        0
+      ],
+      "notes": "POST endpoint called by the admin UI when a school team approves an answer for an unknown question."
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst payload = $json.body ?? $json;\n\nreturn [{\n  json: {\n    unknown_question_id: payload.unknown_question_id,\n    school_id: payload.school_id,\n    approved_by: payload.approved_by ?? 'admin',\n    approved_answer: payload.approved_answer,\n    category: payload.category ?? 'FAQ',\n    source: payload.source ?? 'Admin Approval',\n    tags: payload.tags ?? [],\n    language: payload.language ?? 'de',\n    update_existing: Boolean(payload.update_existing ?? false)\n  }\n}];\n"
+      },
+      "id": "2f8b563c-46f1-4de0-be8d-8c8b0f52979d",
+      "name": "Normalize Approval Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{$json.approved_answer}}",
+              "operation": "isNotEmpty"
+            }
+          ],
+          "number": [
+            {
+              "value1": "={{Number($json.school_id)}}",
+              "operation": "larger",
+              "value2": 0
+            }
+          ]
+        }
+      },
+      "id": "88e4802d-17ca-4751-9d43-5516bff4eb1b",
+      "name": "Valid Approval?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        -540,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "\nSELECT id, school_id, question, language, status\nFROM unknown_questions\nWHERE id = $1\n  AND school_id = $2\nLIMIT 1;\n",
+        "additionalFields": {
+          "queryParams": "={{[$json.unknown_question_id, $json.school_id]}}"
+        }
+      },
+      "id": "34594ff6-79a6-431e-88bc-1a6b115be694",
+      "name": "Load Unknown Question",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -300,
+        -120
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "POSTGRES_CREDENTIAL_ID",
+          "name": "Postgres - School Assistant"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst approval = $node[\"Normalize Approval Input\"].json;\nconst question = $json.question;\n\nconst knowledgeText = `Frage: ${question}\n\nAntwort: ${approval.approved_answer}`;\n\nreturn [{\n  json: {\n    school_id: approval.school_id,\n    unknown_question_id: approval.unknown_question_id,\n    approved_by: approval.approved_by,\n    question,\n    approved_answer: approval.approved_answer,\n    content: knowledgeText,\n    source: approval.source,\n    category: approval.category,\n    language: approval.language || $json.language || 'de',\n    tags: approval.tags\n  }\n}];\n"
+      },
+      "id": "2b51417a-e44f-464f-8fce-3809294bdf9c",
+      "name": "Build Knowledge Text",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -60,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "model": "text-embedding-3-small",
+        "input": "={{$json.content}}"
+      },
+      "id": "86ad8ee8-fc40-4831-b647-81d840c8eadd",
+      "name": "Create Knowledge Embedding",
+      "type": "@n8n/n8n-nodes-langchain.openAi",
+      "typeVersion": 1.8,
+      "position": [
+        180,
+        -120
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "OPENAI_CREDENTIAL_ID",
+          "name": "OpenAI API"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "\nINSERT INTO knowledge_chunks\n(school_id, content, source, metadata, embedding, created_at, updated_at)\nVALUES (\n  $1,\n  $2,\n  $3,\n  jsonb_build_object(\n    'category', $4::text,\n    'language', $5::text,\n    'tags', $6::jsonb,\n    'unknown_question_id', $7::text,\n    'approved_by', $8::text,\n    'origin', 'admin_approval'\n  ),\n  $9::vector,\n  NOW(),\n  NOW()\n)\nRETURNING id;\n",
+        "additionalFields": {
+          "queryParams": "={{[$node['Build Knowledge Text'].json.school_id, $node['Build Knowledge Text'].json.content, $node['Build Knowledge Text'].json.source, $node['Build Knowledge Text'].json.category, $node['Build Knowledge Text'].json.language, JSON.stringify($node['Build Knowledge Text'].json.tags), $node['Build Knowledge Text'].json.unknown_question_id, $node['Build Knowledge Text'].json.approved_by, $json.data?.[0]?.embedding ?? $json.embedding]}}"
+        }
+      },
+      "id": "3bad4971-419b-4530-a2e5-7aef8eb66fd5",
+      "name": "Insert Knowledge Chunk",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        430,
+        -120
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "POSTGRES_CREDENTIAL_ID",
+          "name": "Postgres - School Assistant"
+        }
+      },
+      "notes": "Requires pgvector. The school_id column enforces tenant isolation during retrieval."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "\nUPDATE unknown_questions\nSET status = 'APPROVED',\n    approved_answer = $1,\n    approved_by = $2,\n    approved_at = NOW(),\n    knowledge_chunk_id = $3\nWHERE id = $4\n  AND school_id = $5;\n",
+        "additionalFields": {
+          "queryParams": "={{[$node['Build Knowledge Text'].json.approved_answer, $node['Build Knowledge Text'].json.approved_by, $json.id, $node['Build Knowledge Text'].json.unknown_question_id, $node['Build Knowledge Text'].json.school_id]}}"
+        }
+      },
+      "id": "77de5863-db4f-45bd-89a4-11995c44f3ab",
+      "name": "Mark Question Approved",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        670,
+        -120
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "POSTGRES_CREDENTIAL_ID",
+          "name": "Postgres - School Assistant"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "\nINSERT INTO audit_log\n(school_id, actor, action, entity_type, entity_id, details, created_at)\nVALUES (\n  $1,\n  $2,\n  'KNOWLEDGE_APPROVED',\n  'unknown_question',\n  $3,\n  jsonb_build_object(\n    'knowledge_chunk_id', $4::text,\n    'source', $5::text,\n    'category', $6::text\n  ),\n  NOW()\n);\n",
+        "additionalFields": {
+          "queryParams": "={{[$node['Build Knowledge Text'].json.school_id, $node['Build Knowledge Text'].json.approved_by, $node['Build Knowledge Text'].json.unknown_question_id, $node['Insert Knowledge Chunk'].json.id, $node['Build Knowledge Text'].json.source, $node['Build Knowledge Text'].json.category]}}"
+        }
+      },
+      "id": "d524c7d0-5188-4a75-9b51-1a6f6b736058",
+      "name": "Write Audit Log",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        910,
+        -120
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "POSTGRES_CREDENTIAL_ID",
+          "name": "Postgres - School Assistant"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: true, approved: true, knowledge_chunk_id: $node['Insert Knowledge Chunk'].json.id } }}"
+      },
+      "id": "cc385bd9-5172-4a56-b22e-7ce0afc069e8",
+      "name": "Approval Response OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1150,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: false, error: 'Invalid approval payload. Required: school_id, unknown_question_id, approved_answer.' } }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "3df47d83-61b2-4680-b64f-434af50ac4da",
+      "name": "Invalid Payload Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -300,
+        160
+      ]
+    }
+  ],
+  "connections": {
+    "Admin Approval Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize Approval Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Approval Input": {
+      "main": [
+        [
+          {
+            "node": "Valid Approval?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid Approval?": {
+      "main": [
+        [
+          {
+            "node": "Load Unknown Question",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Invalid Payload Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load Unknown Question": {
+      "main": [
+        [
+          {
+            "node": "Build Knowledge Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Knowledge Text": {
+      "main": [
+        [
+          {
+            "node": "Create Knowledge Embedding",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Knowledge Embedding": {
+      "main": [
+        [
+          {
+            "node": "Insert Knowledge Chunk",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert Knowledge Chunk": {
+      "main": [
+        [
+          {
+            "node": "Mark Question Approved",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Question Approved": {
+      "main": [
+        [
+          {
+            "node": "Write Audit Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Write Audit Log": {
+      "main": [
+        [
+          {
+            "node": "Approval Response OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "staticData": null,
+  "tags": [
+    {
+      "name": "school-assistant"
+    },
+    {
+      "name": "admin"
+    },
+    {
+      "name": "rag"
+    },
+    {
+      "name": "approval"
+    }
+  ],
+  "triggerCount": 1,
+  "updatedAt": "2026-06-22T00:00:00.000Z",
+  "versionId": "537de1c2-64c8-410f-a2d8-9d1609ae4ff3"
+}

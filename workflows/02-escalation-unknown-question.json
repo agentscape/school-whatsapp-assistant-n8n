@@ -1,0 +1,241 @@
+{
+  "name": "02 - Escalation Unknown Question",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "school-assistant/escalation",
+        "responseMode": "lastNode"
+      },
+      "id": "221b62b1-2b3c-479e-96e8-af079a1791b1",
+      "name": "Escalation Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        -900,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst payload = $json.body ?? $json;\n\nreturn [{\n  json: {\n    school_id: payload.school_id,\n    school_name: payload.school_name,\n    user_message: payload.user_message,\n    user_phone: payload.user_phone,\n    language: payload.language ?? 'de',\n    confidence: Number(payload.confidence ?? 0),\n    threshold: Number($env.RAG_CONFIDENCE_THRESHOLD ?? 0.70)\n  }\n}];\n"
+      },
+      "id": "3e01377d-9f54-4d63-a73d-a5ab6c40a39e",
+      "name": "Normalize Escalation Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -680,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{$json.confidence}}",
+              "operation": "smaller",
+              "value2": "={{$json.threshold}}"
+            }
+          ]
+        }
+      },
+      "id": "2dee3269-da49-4cf2-b419-3b0db15f2b35",
+      "name": "Confidence Below Threshold?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        -450,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "\nINSERT INTO unknown_questions\n(school_id, user_phone, question, language, confidence, status, created_at)\nVALUES ($1, $2, $3, $4, $5, 'OPEN', NOW())\nRETURNING id;\n",
+        "additionalFields": {
+          "queryParams": "={{[$json.school_id, $json.user_phone, $json.user_message, $json.language, $json.confidence]}}"
+        }
+      },
+      "id": "ecbe59c3-8d64-494e-a53e-878ac76fe051",
+      "name": "Store Unknown Question",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        -180,
+        -80
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "POSTGRES_CREDENTIAL_ID",
+          "name": "Postgres - School Assistant"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "sendTo": "={{$env.SUPPORT_EMAIL}}",
+        "subject": "Neue unbeantwortete Frage - {{$node['Normalize Escalation Input'].json.school_name}}",
+        "emailType": "text",
+        "message": "Schule: {{$node['Normalize Escalation Input'].json.school_name}}\n\nTelefon: {{$node['Normalize Escalation Input'].json.user_phone}}\n\nSprache: {{$node['Normalize Escalation Input'].json.language}}\n\nConfidence: {{$node['Normalize Escalation Input'].json.confidence}}\n\nFrage:\n{{$node['Normalize Escalation Input'].json.user_message}}\n\nBitte prüfen und ggf. in die Wissensbasis übernehmen."
+      },
+      "id": "1574dffc-1f7b-4c6a-bb7a-7d53945623bf",
+      "name": "Send Support Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2,
+      "position": [
+        90,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.facebook.com/v20.0/{{$env.META_PHONE_NUMBER_ID}}/messages",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{$env.META_WHATSAPP_TOKEN}}"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"messaging_product\": \"whatsapp\",\n  \"to\": \"{{$node['Normalize Escalation Input'].json.user_phone}}\",\n  \"type\": \"text\",\n  \"text\": {\n    \"body\": \"Vielen Dank für Ihre Anfrage. Ich bin mir bei dieser Frage derzeit nicht vollständig sicher. Ihre Anfrage wurde an das Schulteam weitergeleitet und wird schnellstmöglich beantwortet.\"\n  }\n}"
+      },
+      "id": "51ca8d57-1750-4c38-9c5e-df96d73904bd",
+      "name": "Inform User",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        350,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: true, escalated: true } }}"
+      },
+      "id": "dd31f56f-6b6a-4661-bef6-171eeab00851",
+      "name": "Escalated Response",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        620,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { ok: true, escalated: false } }}"
+      },
+      "id": "e194b69e-dd45-4981-bd34-9a9c53bc3797",
+      "name": "No Escalation Required",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -180,
+        140
+      ]
+    }
+  ],
+  "connections": {
+    "Escalation Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize Escalation Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Escalation Input": {
+      "main": [
+        [
+          {
+            "node": "Confidence Below Threshold?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Confidence Below Threshold?": {
+      "main": [
+        [
+          {
+            "node": "Store Unknown Question",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Escalation Required",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Store Unknown Question": {
+      "main": [
+        [
+          {
+            "node": "Send Support Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Support Email": {
+      "main": [
+        [
+          {
+            "node": "Inform User",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Inform User": {
+      "main": [
+        [
+          {
+            "node": "Escalated Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "tags": [
+    {
+      "name": "school-assistant"
+    },
+    {
+      "name": "escalation"
+    },
+    {
+      "name": "whatsapp"
+    }
+  ],
+  "versionId": "81069f76-133a-46df-8486-38319697939d"
+}
